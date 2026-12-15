@@ -22,6 +22,7 @@ from fastapi import (
     HTTPException,
 )
 from sqlalchemy.orm import Session
+from groq import RateLimitError
 
 from app.core.security import get_current_owner
 from app.database.connection import get_db
@@ -56,7 +57,6 @@ async def process_audio(
     """
 
     suffix = os.path.splitext(file.filename or "audio.wav")[1] or ".wav"
-
     tmp_path = None
 
     try:
@@ -68,24 +68,7 @@ async def process_audio(
             tmp.write(contents)
             tmp_path = tmp.name
 
-        if not contents:
-            raise HTTPException(
-                status_code=400,
-                detail="Uploaded audio file is empty.",
-            )
-
-        file_size = len(contents)
-
-        print(
-            f"[voice/process-audio] Received file: "
-            f"{file.filename}, size: {file_size} bytes"
-        )
-
         transcript = transcribe(tmp_path)
-
-        print(
-            f"[voice/process-audio] ASR transcript: {transcript!r}"
-        )
 
         catalogue = [
             {
@@ -128,6 +111,19 @@ async def process_audio(
             "status": "success",
             "result": result.model_dump(),
         }
+
+    except RateLimitError:
+        print(
+            "[voice/process-audio] Groq rate limit reached."
+        )
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "The AI service is temporarily busy or its token "
+                "limit has been reached. Please wait a minute and "
+                "try recording again."
+            ),
+        )
 
     except HTTPException:
         raise

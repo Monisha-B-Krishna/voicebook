@@ -251,23 +251,6 @@ def resolve_item_id(
     if not query:
         return None, 0.0
 
-    # Resolve complete aliases BEFORE removing quantity words.
-    # Words such as one, two and three can distinguish catalogue items.
-    if query in AMBIGUOUS_ITEM_WORDS:
-        active_items = (
-            db.query(Inventory)
-            .filter(Inventory.is_active.is_(True))
-            .all()
-        )
-        exact_matches = [
-            item for item in active_items
-            if _normalize(item.item_name) == query
-            or _normalize(item.item_name_kn or "") == query
-        ]
-        if len(exact_matches) == 1:
-            return exact_matches[0], 1.0
-        return None, 0.0
-
     # Exact active catalogue names take priority over spoken code aliases.
     # This prevents an alias such as "steel bucket" from blocking the
     # actual catalogue item when its inventory code is different.

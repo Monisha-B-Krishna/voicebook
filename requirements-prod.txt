@@ -1,0 +1,17 @@
+﻿fastapi
+uvicorn[standard]
+pydantic
+python-multipart
+SQLAlchemy
+psycopg2-binary
+requests
+python-dotenv
+anthropic
+groq
+ollama
+scipy
+numpy
+minio
+boto3
+PyJWT==2.15.1
+pwdlib[argon2]==0.4.2

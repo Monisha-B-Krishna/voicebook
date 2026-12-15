@@ -1,5 +1,4 @@
-
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -179,19 +178,19 @@ Future<void> _handleVoiceResult(
 
     final orderKeywords = [
       'order',
-      'à²†à²°à³à²¡à²°à³',
+      'Ã Â²â€ Ã Â²Â°Ã Â³Ã Â²Â¡Ã Â²Â°Ã Â³',
       'book',
-      'à²¬à³à²•à³',
+      'Ã Â²Â¬Ã Â³Ã Â²â€¢Ã Â³',
       'list',
       'details',
     ];
 
     final balanceKeywords = [
       'baaki',
-      'à²¬à²¾à²•à²¿',
+      'Ã Â²Â¬Ã Â²Â¾Ã Â²â€¢Ã Â²Â¿',
       'balance',
       'estu',
-      'à²Žà²·à³à²Ÿà³',
+      'Ã Â²Å½Ã Â²Â·Ã Â³Ã Â²Å¸Ã Â³',
       'owe',
     ];
 
@@ -271,7 +270,7 @@ Future<void> _handleVoiceResult(
 
         final displayText = wantsOrders
             ? (info['spoken_text'] as String)
-            : '${info['customer_name']} owes ₹${(info['balance_due'] as num).toStringAsFixed(0)}';
+            : '${info['customer_name']} owes â‚¹${(info['balance_due'] as num).toStringAsFixed(0)}';
 
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -500,7 +499,7 @@ Future<void> _handleVoiceResult(
           padding: const EdgeInsets.all(20),
           children: [
             Text(
-              '${context.tr('hello')} 👋',
+              '${context.tr('hello')} ðŸ‘‹',
               style: const TextStyle(
                 fontSize: 16,
                 color: AppTheme.textMuted,
@@ -567,7 +566,7 @@ Future<void> _handleVoiceResult(
                 StatCard(
                   label: context.tr('pending_balance'),
                   value:
-                      '₹${data.totalPendingBalance.toStringAsFixed(0)}',
+                      'â‚¹${data.totalPendingBalance.toStringAsFixed(0)}',
                   icon: Icons.currency_rupee_rounded,
                   color: AppTheme.danger,
                   onTap: () => widget.onNavigateTab(4),
@@ -602,31 +601,39 @@ Future<void> _handleVoiceResult(
       switch (txn.intent) {
         case TransactionIntent.booking:
           parts.add(
-            '${txn.customerName ?? ""} ಗೆ ${txn.quantity ?? ""} ${txn.item ?? ""} ಬುಕ್ ಆಗಿದೆ',
+            '${txn.customerName ?? ""} à²—à³† ${txn.quantity ?? ""} ${txn.item ?? ""} à²¬à³à²•à³ à²†à²—à²¿à²¦à³†',
           );
           break;
 
         case TransactionIntent.payment:
           parts.add(
-            '${txn.customerName ?? ""} ಇಂದು ${txn.amount?.toStringAsFixed(0) ?? ""} rupees payment ಸಿಕ್ಕಿದೆ',
+            '${txn.customerName ?? ""} à²‡à²‚à²¦à³ ${txn.amount?.toStringAsFixed(0) ?? ""} rupees payment à²¸à²¿à²•à³à²•à²¿à²¦à³†',
           );
           break;
 
         case TransactionIntent.returnItem:
           parts.add(
-            '${txn.customerName ?? ""} ${txn.quantity ?? ""} ${txn.item ?? ""} ರಿಟರ್ನ್ ಮಾಡಿದ್ದಾರೆ',
+            '${txn.customerName ?? ""} ${txn.quantity ?? ""} ${txn.item ?? ""} à²°à²¿à²Ÿà²°à³à²¨à³ à²®à²¾à²¡à²¿à²¦à³à²¦à²¾à²°à³†',
           );
           break;
 
         case TransactionIntent.complete:
           parts.add(
-            '${txn.customerName ?? ""} order complete ಆಗಿದೆ',
+            '${txn.customerName ?? ""} order complete à²†à²—à²¿à²¦à³†',
           );
           break;
 
         case TransactionIntent.cancel:
           parts.add(
-            '${txn.customerName ?? ""} order cancel ಆಗಿದೆ',
+            '${txn.customerName ?? ""} order cancel à²†à²—à²¿à²¦à³†',
+          );
+          break;
+
+        case TransactionIntent.inventoryUpdate:
+          parts.add(
+            'Update inventory for ${txn.item ?? "unknown item"}. '
+            'New total stock: ${txn.totalStock?.toString() ?? "unchanged"}. '
+            'New rental price: ${txn.rentalPrice?.toString() ?? "unchanged"} rupees.',
           );
           break;
 
@@ -635,7 +642,7 @@ Future<void> _handleVoiceResult(
       }
     }
 
-    return parts.isEmpty ? '' : '${parts.join(". ")}. ಸರಿನಾ?';
+    return parts.isEmpty ? '' : '${parts.join(". ")}. à²¸à²°à²¿à²¨à²¾?';
   }
 }
 
@@ -1007,7 +1014,7 @@ class _AudioArchiveSheetState extends State<AudioArchiveSheet> {
                                             const EdgeInsets.only(top: 6),
                                         child: Text(
                                           '${_formatSize(recording['size'])}'
-                                          ' • ${_formatDate(recording['created_at'])}\n'
+                                          ' â€¢ ${_formatDate(recording['created_at'])}\n'
                                           'Expires: ${_formatDate(recording['expires_at'])}',
                                         ),
                                       ),

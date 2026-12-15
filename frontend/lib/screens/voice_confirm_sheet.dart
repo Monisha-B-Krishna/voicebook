@@ -1,5 +1,4 @@
-
-import 'dart:async';
+﻿import 'dart:async';
 
 import 'package:flutter/material.dart';
 
@@ -33,16 +32,16 @@ const Set<String> _confirmWords = {
   'yes', 'y', 'confirm', 'ok', 'okay', 'correct',
   'haudu', 'houdu', 'sari', 'haan', 'haan seri',
   'haan sari', 'haan ji', 'yes save',
-  'ಹೌದು', 'ಸರಿ', 'ಹಾಂ', 'ಹಾಂ ಸರಿ', 'ಹೌದು ಸರಿ',
-  'ಆಯ್ತು', 'ಆಯಿತು',
+  'à²¹à³Œà²¦à³', 'à²¸à²°à²¿', 'à²¹à²¾à²‚', 'à²¹à²¾à²‚ à²¸à²°à²¿', 'à²¹à³Œà²¦à³ à²¸à²°à²¿',
+  'à²†à²¯à³à²¤à³', 'à²†à²¯à²¿à²¤à³',
 };
 
 const Set<String> _rejectWords = {
   'no', 'n', 'nope', 'cancel', 'wrong',
   'beda', 'illa', 'alla', 'tappu',
   'sari illa', 'sari alla', 'haan beda',
-  'ಬೇಡ', 'ಇಲ್ಲ', 'ಅಲ್ಲ', 'ತಪ್ಪು',
-  'ಸರಿ ಇಲ್ಲ', 'ಸರಿ ಅಲ್ಲ',
+  'à²¬à³‡à²¡', 'à²‡à²²à³à²²', 'à²…à²²à³à²²', 'à²¤à²ªà³à²ªà³',
+  'à²¸à²°à²¿ à²‡à²²à³à²²', 'à²¸à²°à²¿ à²…à²²à³à²²',
 };
 
 class _VoiceConfirmSheetState extends State<VoiceConfirmSheet> {
@@ -106,6 +105,8 @@ class _VoiceConfirmSheetState extends State<VoiceConfirmSheet> {
         return 'Mark Order Complete';
       case TransactionIntent.cancel:
         return 'Cancel Order';
+      case TransactionIntent.inventoryUpdate:
+        return 'Update Inventory';
       case TransactionIntent.unknown:
         return context.tr('title_not_understood');
     }
@@ -209,7 +210,7 @@ class _VoiceConfirmSheetState extends State<VoiceConfirmSheet> {
         await _handleConfirm();
       } else {
         setState(() {
-          _lastHeardText = '$transcript  —  Please say Yes or No again.';
+          _lastHeardText = '$transcript  â€”  Please say Yes or No again.';
         });
       }
     } catch (e) {
@@ -370,7 +371,7 @@ class _VoiceConfirmSheetState extends State<VoiceConfirmSheet> {
                         _row(
                           context,
                           context.tr('label_advance'),
-                          '₹${txn.amount!.toStringAsFixed(0)}',
+                          'â‚¹${txn.amount!.toStringAsFixed(0)}',
                         ),
                     ],
                   ),

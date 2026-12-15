@@ -1,11 +1,11 @@
-
-enum TransactionIntent {
+﻿enum TransactionIntent {
   booking,
   payment,
   returnItem,
   query,
   complete,
   cancel,
+  inventoryUpdate,
   unknown,
 }
 
@@ -23,8 +23,31 @@ TransactionIntent _intentFromString(String? value) {
       return TransactionIntent.complete;
     case 'CANCEL':
       return TransactionIntent.cancel;
+    case 'INVENTORY_UPDATE':
+      return TransactionIntent.inventoryUpdate;
     default:
       return TransactionIntent.unknown;
+  }
+}
+
+String _intentToString(TransactionIntent intent) {
+  switch (intent) {
+    case TransactionIntent.booking:
+      return 'BOOKING';
+    case TransactionIntent.payment:
+      return 'PAYMENT';
+    case TransactionIntent.returnItem:
+      return 'RETURN';
+    case TransactionIntent.query:
+      return 'QUERY';
+    case TransactionIntent.complete:
+      return 'COMPLETE';
+    case TransactionIntent.cancel:
+      return 'CANCEL';
+    case TransactionIntent.inventoryUpdate:
+      return 'INVENTORY_UPDATE';
+    case TransactionIntent.unknown:
+      return 'UNKNOWN';
   }
 }
 
@@ -36,6 +59,8 @@ class VoiceTransaction {
   final int? quantity;
   final double? amount;
   final String? paymentType;
+  final int? totalStock;
+  final double? rentalPrice;
   final String? needsClarification;
 
   VoiceTransaction({
@@ -46,6 +71,8 @@ class VoiceTransaction {
     this.quantity,
     this.amount,
     this.paymentType,
+    this.totalStock,
+    this.rentalPrice,
     this.needsClarification,
   });
 
@@ -55,33 +82,25 @@ class VoiceTransaction {
       customerName: json['customer_name'] as String?,
       date: json['date'] as String?,
       item: json['item'] as String?,
-      quantity: json['quantity'] as int?,
+      quantity: (json['quantity'] as num?)?.toInt(),
       amount: (json['amount'] as num?)?.toDouble(),
       paymentType: json['payment_type'] as String?,
+      totalStock: (json['total_stock'] as num?)?.toInt(),
+      rentalPrice: (json['rental_price'] as num?)?.toDouble(),
       needsClarification: json['needs_clarification'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'intent': intent == TransactionIntent.booking
-            ? 'BOOKING'
-            : intent == TransactionIntent.payment
-                ? 'PAYMENT'
-                : intent == TransactionIntent.returnItem
-                    ? 'RETURN'
-                    : intent == TransactionIntent.query
-                        ? 'QUERY'
-                        : intent == TransactionIntent.complete
-                            ? 'COMPLETE'
-                            : intent == TransactionIntent.cancel
-                                ? 'CANCEL'
-                                : 'UNKNOWN',
+        'intent': _intentToString(intent),
         'customer_name': customerName,
         'date': date,
         'item': item,
         'quantity': quantity,
         'amount': amount,
         'payment_type': paymentType,
+        'total_stock': totalStock,
+        'rental_price': rentalPrice,
         'needs_clarification': needsClarification,
       };
 
@@ -93,6 +112,8 @@ class VoiceTransaction {
     int? quantity,
     double? amount,
     String? paymentType,
+    int? totalStock,
+    double? rentalPrice,
     String? needsClarification,
   }) {
     return VoiceTransaction(
@@ -103,7 +124,10 @@ class VoiceTransaction {
       quantity: quantity ?? this.quantity,
       amount: amount ?? this.amount,
       paymentType: paymentType ?? this.paymentType,
-      needsClarification: needsClarification ?? this.needsClarification,
+      totalStock: totalStock ?? this.totalStock,
+      rentalPrice: rentalPrice ?? this.rentalPrice,
+      needsClarification:
+          needsClarification ?? this.needsClarification,
     );
   }
 }

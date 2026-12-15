@@ -39,7 +39,7 @@ You will receive a transcript of the owner's speech, in code-mixed Kannada-Engli
 Your job: extract one or more structured transactions from the utterance.
 
 Each transaction has:
-- intent: one of BOOKING, PAYMENT, RETURN, QUERY, COMPLETE, CANCEL, UNKNOWN
+- intent: one of BOOKING, PAYMENT, RETURN, QUERY, COMPLETE, CANCEL, INVENTORY_UPDATE, UNKNOWN
 
 COMPLETE is a distinct intent from the other four: use it when the owner is marking an \
 EXISTING booking/order as finished/done/wrapped up - e.g. "Raju's order is complete", \
@@ -157,6 +157,8 @@ automatically outside your response):
       "quantity": null,
       "amount": null,
       "payment_type": null,
+      "total_stock": null,
+      "rental_price": null,
       "needs_clarification": null
     }
   ],
@@ -166,25 +168,68 @@ automatically outside your response):
 """
 
 
-def _call_claude(transcript: str) -> str:
+
+def _build_system_prompt(catalogue=None) -> str:
+    """Build an NLU prompt using the active inventory catalogue."""
+    prompt = SYSTEM_PROMPT + """
+
+ADDITIONAL INVENTORY UPDATE RULES:
+
+You also support the INVENTORY_UPDATE intent. Use it when the owner explicitly
+changes the total owned stock or rental price of an inventory item.
+
+- total_stock is the NEW TOTAL OWNED STOCK, not currently available stock.
+- rental_price is the NEW rental price per unit in INR.
+- Extract only values explicitly stated by the owner.
+- Stock-only updates must populate total_stock and leave rental_price null.
+- Price-only updates must populate rental_price and leave total_stock null.
+- If both are stated, populate both.
+- Do not classify ordinary availability questions as INVENTORY_UPDATE.
+  Questions about stock or availability are QUERY.
+- Do not classify customer bookings, returns, or payments as INVENTORY_UPDATE.
+- For INVENTORY_UPDATE, identify the item as precisely as possible.
+- Never invent an inventory item or silently substitute a different item.
+
+The JSON transaction shape may also contain:
+"total_stock": null,
+"rental_price": null
+
+These fields must be null when they are not explicitly mentioned.
+"""
+
+    if catalogue:
+        prompt += "\\nACTIVE INVENTORY CATALOGUE:\\n"
+        prompt += (
+            "Match spoken item names to these active catalogue records. "
+            "Use the canonical English item_name as the transaction item. "
+            "Kannada names, inventory codes, categories and units are matching "
+            "context. Do not invent catalogue entries. If the match is unclear, "
+            "preserve the spoken item and request clarification.\\n"
+        )
+        prompt += json.dumps(catalogue, ensure_ascii=False, indent=2)
+
+    return prompt
+
+
+def _call_claude(transcript: str, system_prompt: str = None) -> str:
     from anthropic import Anthropic
     client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
     response = client.messages.create(
         model="claude-sonnet-4-6",
         max_tokens=1000,
-        system=SYSTEM_PROMPT,
+        system=system_prompt or SYSTEM_PROMPT,
         messages=[{"role": "user", "content": transcript}],
     )
     return response.content[0].text.strip()
 
 
-def _call_groq(transcript: str) -> str:
+def _call_groq(transcript: str, system_prompt: str = None) -> str:
     from groq import Groq
     client = Groq(api_key=os.getenv("GROQ_API_KEY"))
     response = client.chat.completions.create(
         model="openai/gpt-oss-120b",
         messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt or SYSTEM_PROMPT},
             {"role": "user", "content": transcript},
         ],
         response_format={"type": "json_object"},
@@ -192,12 +237,12 @@ def _call_groq(transcript: str) -> str:
     return response.choices[0].message.content.strip()
 
 
-def _call_ollama(transcript: str) -> str:
+def _call_ollama(transcript: str, system_prompt: str = None) -> str:
     import ollama
     response = ollama.chat(
         model="llama3.2:3b",
         messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt or SYSTEM_PROMPT},
             {"role": "user", "content": transcript},
         ],
         format="json",
@@ -344,12 +389,13 @@ def _resolve_dates(data: dict, transcript: str, entry_dt: datetime) -> dict:
     return data
 
 
-def parse_utterance(transcript: str, backend: str = None) -> NLUResult:
+def parse_utterance(transcript: str, backend: str = None, catalogue=None) -> NLUResult:
     backend = backend or BACKEND
     if backend not in BACKEND_FUNCS:
         raise ValueError(f"Unknown backend '{backend}'. Choose from: {list(BACKEND_FUNCS)}")
 
-    raw_text = BACKEND_FUNCS[backend](transcript)
+    system_prompt = _build_system_prompt(catalogue)
+    raw_text = BACKEND_FUNCS[backend](transcript, system_prompt)
     raw_text = raw_text.replace("```json", "").replace("```", "").strip()
 
     try:

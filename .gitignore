@@ -21,3 +21,19 @@ frontend/.flutter-plugins-dependencies/
 # Environment secrets
 .env.*
 !.env.example
+
+# Local database backups and migration artifacts
+database_backups/
+*.dump
+
+# Local diagnostic scripts
+diagnose_alias_failures.py
+inspect_kannada.py
+test_kannada_aliases.py
+
+# Temporary backup files
+*.backup*
+*.pre_return_item_backup
+
+# Local environment files
+.env

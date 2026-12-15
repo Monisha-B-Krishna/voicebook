@@ -7,6 +7,7 @@ from sqlalchemy import (
     Numeric,
     ForeignKey,
     Text,
+    Boolean,
     CheckConstraint,
     Index,
     func,
@@ -76,20 +77,39 @@ class Inventory(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "available_quantity >= 0",
+            "available_quantity IS NULL OR available_quantity >= 0",
             name="chk_inventory_quantity_nonnegative"
         ),
         CheckConstraint(
-            "rental_price >= 0",
+            "rental_price IS NULL OR rental_price >= 0",
             name="chk_inventory_price_nonnegative"
         ),
     )
 
     item_id = Column(Integer, primary_key=True, autoincrement=True)
-    item_name = Column(String(100), nullable=False)
-    category = Column(String(100))
-    available_quantity = Column(Integer, nullable=False)
-    rental_price = Column(Numeric(10, 2), nullable=False)
+
+    # Original inventory list number: 1, 9a, 16b, etc.
+    inventory_code = Column(String(20), nullable=True, unique=True)
+
+    # English and Kannada names
+    item_name = Column(String(150), nullable=False)
+    item_name_kn = Column(String(150), nullable=True)
+
+    category = Column(String(100), nullable=True)
+
+    # This field represents total owned stock, not current availability.
+    available_quantity = Column(Integer, nullable=True)
+
+    rental_price = Column(Numeric(10, 2), nullable=True)
+
+    # Examples: unit, km
+    unit = Column(String(30), nullable=False, default="unit")
+
+    # Vehicle rent and similar services do not have physical stock.
+    is_service = Column(Boolean, nullable=False, default=False)
+
+    # Legacy/demo records can be retained but hidden from normal inventory.
+    is_active = Column(Boolean, nullable=False, default=True)
 
     booking_items = relationship(
         "BookingItem",

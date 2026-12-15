@@ -14,12 +14,15 @@ from decimal import Decimal
 sys.path.append(str(Path(__file__).resolve().parents[3]))
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
+from app.core.security import get_current_owner
 from app.models.database_models import (
     Booking,
     BookingItem,
+    Inventory,
     Payment,
     Return,
     UtteranceLog,
@@ -34,10 +37,46 @@ router = APIRouter(
 )
 
 
+CANCELLED_STATUSES = ["cancelled", "canceled"]
+
+
+def get_booked_quantity(db, item_id, event_date):
+    result = (
+        db.query(func.coalesce(func.sum(BookingItem.quantity), 0))
+        .join(Booking, Booking.booking_id == BookingItem.booking_id)
+        .filter(
+            BookingItem.item_id == item_id,
+            Booking.event_date == event_date,
+            func.lower(
+                func.coalesce(Booking.status, "")
+            ).notin_(CANCELLED_STATUSES),
+        )
+        .scalar()
+    )
+
+    return int(result or 0)
+
+
+def get_returned_quantity(db, booking_id, item_id):
+    result = (
+        db.query(
+            func.coalesce(func.sum(Return.quantity_returned), 0)
+        )
+        .filter(
+            Return.booking_id == booking_id,
+            Return.item_id == item_id,
+        )
+        .scalar()
+    )
+
+    return int(result or 0)
+
+
 @router.post("/")
 def process_voice_transaction(
     nlu_result: NLUResult,
     db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
 ):
     entry_date = datetime.fromisoformat(
         nlu_result.entry_timestamp
@@ -74,24 +113,52 @@ def process_voice_transaction(
 
     new_booking_ids_by_customer = {}
 
+    # Reject unresolved transactions before any database processing.
+    unresolved_txns = [
+        txn for txn in nlu_result.transactions
+        if txn.needs_clarification
+        and txn.needs_clarification.strip()
+    ]
+
+    for txn in unresolved_txns:
+        results["errors"].append(
+            f"{txn.intent} transaction requires clarification "
+            f"('{txn.needs_clarification}'). Transaction skipped."
+        )
+
+    unresolved_ids = {id(txn) for txn in unresolved_txns}
+
+    booking_txns = [
+        txn for txn in booking_txns if id(txn) not in unresolved_ids
+    ]
+    payment_txns = [
+        txn for txn in payment_txns if id(txn) not in unresolved_ids
+    ]
+    return_txns = [
+        txn for txn in return_txns if id(txn) not in unresolved_ids
+    ]
+    query_txns = [
+        txn for txn in query_txns if id(txn) not in unresolved_ids
+    ]
+    complete_txns = [
+        txn for txn in complete_txns if id(txn) not in unresolved_ids
+    ]
+    cancel_txns = [
+        txn for txn in cancel_txns if id(txn) not in unresolved_ids
+    ]
+
     try:
         # ---------------- BOOKINGS ----------------
 
-        booking_txns_with_names = [
-            t for t in booking_txns if t.customer_name
-        ]
-        unnamed_booking_txns = [
-            t for t in booking_txns if not t.customer_name
-        ]
-
-        for txn in unnamed_booking_txns:
-            results["errors"].append(
-                f"Booking item '{txn.item}' has no customer_name."
-            )
-
         customer_groups = {}
 
-        for txn in booking_txns_with_names:
+        for txn in booking_txns:
+            if not txn.customer_name:
+                results["errors"].append(
+                    f"Booking item '{txn.item}' has no customer_name."
+                )
+                continue
+
             customer_groups.setdefault(
                 txn.customer_name, []
             ).append(txn)
@@ -99,87 +166,185 @@ def process_voice_transaction(
         for customer_name, group_txns in customer_groups.items():
             customer = find_or_create_customer(db, customer_name)
 
-            event_date_str = group_txns[0].date
+            event_dates = {
+                txn.date for txn in group_txns if txn.date
+            }
 
-            event_date = (
-                datetime.strptime(
-                    event_date_str, "%Y-%m-%d"
-                ).date()
-                if event_date_str
-                else entry_date
-            )
+            if len(event_dates) > 1:
+                results["errors"].append(
+                    f"Booking for '{customer_name}' contains multiple "
+                    "event dates. Booking NOT created."
+                )
+                continue
+
+            event_date_str = next(iter(event_dates), None)
+
+            try:
+                event_date = (
+                    datetime.strptime(
+                        event_date_str, "%Y-%m-%d"
+                    ).date()
+                    if event_date_str
+                    else entry_date
+                )
+            except ValueError:
+                results["errors"].append(
+                    f"Invalid event date for '{customer_name}'. "
+                    "Booking NOT created."
+                )
+                continue
 
             resolved_items = []
+            validation_errors = []
 
             for txn in group_txns:
+                if not txn.item:
+                    validation_errors.append(
+                        "A booking item name is missing."
+                    )
+                    continue
+
+                if txn.quantity is None or txn.quantity <= 0:
+                    validation_errors.append(
+                        f"Quantity missing or invalid for '{txn.item}'."
+                    )
+                    continue
+
                 inv, score = resolve_item_id(db, txn.item)
 
                 if inv is None:
-                    results["errors"].append(
-                        f"Could not match item '{txn.item}' for "
-                        f"{customer_name}. Booking NOT created."
+                    validation_errors.append(
+                        f"Could not match item '{txn.item}'."
                     )
-                else:
-                    resolved_items.append((txn, inv, score))
+                    continue
 
-            if (
-                len(resolved_items) == len(group_txns)
-                and resolved_items
-            ):
-                total_amount = sum(
-                    float(inv.rental_price) * txn.quantity
+                if inv.rental_price is None:
+                    validation_errors.append(
+                        f"Rental price is unknown for "
+                        f"'{inv.item_name}'."
+                    )
+                    continue
+
+                if not inv.is_service and inv.available_quantity is None:
+                    validation_errors.append(
+                        f"Total physical stock is unknown for "
+                        f"'{inv.item_name}'."
+                    )
+                    continue
+
+                resolved_items.append((txn, inv, score))
+
+            if validation_errors:
+                results["errors"].extend(
+                    [
+                        f"{message} Booking for '{customer_name}' NOT created."
+                        for message in validation_errors
+                    ]
+                )
+                continue
+
+            # Aggregate repeated item lines before checking stock.
+            requested_by_item = {}
+
+            for txn, inv, score in resolved_items:
+                requested_by_item[inv.item_id] = (
+                    requested_by_item.get(inv.item_id, 0)
+                    + txn.quantity
+                )
+
+            stock_errors = []
+
+            for item_id, requested_quantity in requested_by_item.items():
+                inv = next(
+                    item for _, item, _ in resolved_items
+                    if item.item_id == item_id
+                )
+
+                if inv.is_service:
+                    continue
+
+                booked_quantity = get_booked_quantity(
+                    db, item_id, event_date
+                )
+
+                available_quantity = max(
+                    0,
+                    inv.available_quantity - booked_quantity,
+                )
+
+                if requested_quantity > available_quantity:
+                    stock_errors.append(
+                        f"'{inv.item_name}': requested "
+                        f"{requested_quantity}, available "
+                        f"{available_quantity} for {event_date}."
+                    )
+
+            if stock_errors:
+                results["errors"].extend(
+                    [
+                        f"{message} Booking for '{customer_name}' NOT created."
+                        for message in stock_errors
+                    ]
+                )
+                continue
+
+            total_amount = sum(
+                (
+                    Decimal(str(inv.rental_price)) * txn.quantity
                     for txn, inv, _ in resolved_items
+                ),
+                Decimal("0"),
+            )
+
+            booking = Booking(
+                customer_id=customer.customer_id,
+                booking_date=entry_date,
+                event_date=event_date,
+                total_amount=total_amount,
+                status="confirmed",
+            )
+
+            db.add(booking)
+            db.flush()
+
+            new_booking_ids_by_customer[
+                customer_name
+            ] = booking.booking_id
+
+            for txn, inv, score in resolved_items:
+                item_total = (
+                    Decimal(str(inv.rental_price)) * txn.quantity
                 )
 
-                booking = Booking(
-                    customer_id=customer.customer_id,
-                    booking_date=entry_date,
-                    event_date=event_date,
-                    total_amount=total_amount,
-                    status="confirmed",
+                db.add(
+                    BookingItem(
+                        booking_id=booking.booking_id,
+                        item_id=inv.item_id,
+                        quantity=txn.quantity,
+                        total_price=item_total,
+                    )
                 )
 
-                db.add(booking)
-                db.flush()
-
-                new_booking_ids_by_customer[
-                    customer_name
-                ] = booking.booking_id
-
-                for txn, inv, score in resolved_items:
-                    item_total = (
-                        float(inv.rental_price) * txn.quantity
+                if score < 1.0:
+                    results["errors"].append(
+                        f"NOTE: '{txn.item}' matched "
+                        f"'{inv.item_name}' with confidence "
+                        f"{score:.2f}. Verify the item."
                     )
 
-                    db.add(
-                        BookingItem(
-                            booking_id=booking.booking_id,
-                            item_id=inv.item_id,
-                            quantity=txn.quantity,
-                            total_price=item_total,
-                        )
-                    )
-
-                    if score < 1.0:
-                        results["errors"].append(
-                            f"NOTE: '{txn.item}' matched "
-                            f"'{inv.item_name}' with confidence "
-                            f"{score:.2f}. Verify the item."
-                        )
-
-                results["bookings"].append({
-                    "booking_id": booking.booking_id,
-                    "customer": customer.name,
-                    "event_date": str(event_date),
-                    "total_amount": total_amount,
-                    "items": [
-                        {
-                            "item": inv.item_name,
-                            "quantity": txn.quantity,
-                        }
-                        for txn, inv, _ in resolved_items
-                    ],
-                })
+            results["bookings"].append({
+                "booking_id": booking.booking_id,
+                "customer": customer.name,
+                "event_date": str(event_date),
+                "total_amount": float(total_amount),
+                "items": [
+                    {
+                        "item": inv.item_name,
+                        "quantity": txn.quantity,
+                    }
+                    for txn, inv, _ in resolved_items
+                ],
+            })
 
         # ---------------- PAYMENTS: FIFO ALLOCATION ----------------
 
@@ -208,12 +373,13 @@ def process_voice_transaction(
                 db, txn.customer_name
             )
 
-            # Oldest booking first. Cancelled bookings are excluded.
             customer_bookings = (
                 db.query(Booking)
                 .filter(
                     Booking.customer_id == customer.customer_id,
-                    Booking.status != "cancelled",
+                    func.lower(
+                        func.coalesce(Booking.status, "")
+                    ).notin_(CANCELLED_STATUSES),
                 )
                 .order_by(
                     Booking.booking_date.asc(),
@@ -222,14 +388,12 @@ def process_voice_transaction(
                 .all()
             )
 
-            remaining_payment = payment_amount
-            allocated_total = Decimal("0")
+            # Calculate every outstanding booking balance first.
+            # No Payment rows are created during this validation pass.
+            booking_dues = []
+            total_outstanding = Decimal("0")
 
             for booking in customer_bookings:
-                if remaining_payment <= 0:
-                    break
-
-                # Calculate how much this booking has already received.
                 existing_payments = (
                     db.query(Payment)
                     .filter(
@@ -257,10 +421,35 @@ def process_voice_transaction(
                     booking_total - paid_amount,
                 )
 
-                if booking_due <= 0:
-                    continue
+                if booking_due > 0:
+                    booking_dues.append((booking, booking_due))
+                    total_outstanding += booking_due
 
-                # Allocate only what this booking still owes.
+            if total_outstanding <= 0:
+                results["errors"].append(
+                    f"No outstanding balance found for "
+                    f"'{txn.customer_name}'. Payment NOT recorded."
+                )
+                continue
+
+            # Reject the entire transaction if it exceeds the total due.
+            if payment_amount > total_outstanding:
+                excess = payment_amount - total_outstanding
+                results["errors"].append(
+                    f"Payment of Rs.{payment_amount:.2f} exceeds "
+                    f"'{customer.name}' outstanding balance of "
+                    f"Rs.{total_outstanding:.2f} by Rs.{excess:.2f}. "
+                    "Entire payment NOT recorded."
+                )
+                continue
+
+            # Valid payment: allocate FIFO across outstanding bookings.
+            remaining_payment = payment_amount
+
+            for booking, booking_due in booking_dues:
+                if remaining_payment <= 0:
+                    break
+
                 allocation = min(
                     remaining_payment,
                     booking_due,
@@ -278,7 +467,6 @@ def process_voice_transaction(
                 db.flush()
 
                 remaining_payment -= allocation
-                allocated_total += allocation
 
                 results["payments"].append({
                     "booking_id": booking.booking_id,
@@ -290,26 +478,25 @@ def process_voice_transaction(
                     "payment_type_from_voice": txn.payment_type,
                 })
 
-            if allocated_total == 0:
-                results["errors"].append(
-                    f"No outstanding balance found for "
-                    f"'{txn.customer_name}'. Payment NOT recorded."
-                )
-
-            elif remaining_payment > 0:
-                results["errors"].append(
-                    f"₹{float(allocated_total):.2f} allocated to "
-                    f"'{customer.name}'. The remaining "
-                    f"₹{float(remaining_payment):.2f} exceeds "
-                    f"their outstanding balance and was NOT recorded."
-                )
-
         # ---------------- RETURNS ----------------
 
         for txn in return_txns:
             if not txn.customer_name:
                 results["errors"].append(
                     "Return has no customer_name."
+                )
+                continue
+
+            if not txn.item:
+                results["errors"].append(
+                    "Return has no item name."
+                )
+                continue
+
+            if txn.quantity is None or txn.quantity <= 0:
+                results["errors"].append(
+                    f"Return quantity missing or invalid for "
+                    f"'{txn.item}'."
                 )
                 continue
 
@@ -325,7 +512,14 @@ def process_voice_transaction(
                 )
                 continue
 
-            matching_booking_item = (
+            if inv.is_service:
+                results["errors"].append(
+                    f"'{inv.item_name}' is a service item and "
+                    "cannot be physically returned."
+                )
+                continue
+
+            candidates = (
                 db.query(BookingItem)
                 .join(
                     Booking,
@@ -334,25 +528,53 @@ def process_voice_transaction(
                 .filter(
                     Booking.customer_id == customer.customer_id,
                     BookingItem.item_id == inv.item_id,
+                    func.lower(
+                        func.coalesce(Booking.status, "")
+                    ).notin_(CANCELLED_STATUSES),
                 )
                 .order_by(BookingItem.booking_id.desc())
-                .first()
+                .all()
             )
 
-            if not matching_booking_item:
+            matching_booking_item = None
+            previous_returns = 0
+
+            for candidate in candidates:
+                returned_so_far = get_returned_quantity(
+                    db,
+                    candidate.booking_id,
+                    inv.item_id,
+                )
+
+                remaining_quantity = (
+                    candidate.quantity - returned_so_far
+                )
+
+                if remaining_quantity >= txn.quantity:
+                    matching_booking_item = candidate
+                    previous_returns = returned_so_far
+                    break
+
+            if matching_booking_item is None:
                 results["errors"].append(
-                    f"No matching booking found for "
-                    f"'{txn.customer_name}' returning '{txn.item}'."
+                    f"No booking with sufficient unreturned quantity "
+                    f"found for '{txn.customer_name}' returning "
+                    f"'{inv.item_name}'."
                 )
                 continue
 
+            cumulative_returned = (
+                previous_returns + txn.quantity
+            )
+
             shortfall = (
-                matching_booking_item.quantity - txn.quantity
+                matching_booking_item.quantity - cumulative_returned
             )
 
             db.add(
                 Return(
                     booking_id=matching_booking_item.booking_id,
+                    item_id=inv.item_id,
                     quantity_returned=txn.quantity,
                     shortfall_flag="YES" if shortfall > 0 else "NO",
                     return_date=entry_date,
@@ -360,12 +582,12 @@ def process_voice_transaction(
                 )
             )
 
-            inv.available_quantity += txn.quantity
-
             results["returns"].append({
                 "booking_id": matching_booking_item.booking_id,
                 "item": inv.item_name,
                 "quantity_returned": txn.quantity,
+                "previously_returned": previous_returns,
+                "total_returned": cumulative_returned,
                 "shortfall": shortfall,
             })
 
@@ -421,7 +643,7 @@ def process_voice_transaction(
                     f"{len(open_bookings)} open bookings. "
                     f"Booking IDs: "
                     f"{[b.booking_id for b in open_bookings]}. "
-                    f"Nothing changed."
+                    "Nothing changed."
                 )
                 return
 

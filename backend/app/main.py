@@ -1,10 +1,10 @@
-
-import asyncio
+﻿import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.routes.auth import router as auth_router
 from app.routes.customers import router as customers_router
 from app.routes.inventory import router as inventory_router
 from app.routes.bookings import router as bookings_router
@@ -67,6 +67,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth_router)
 app.include_router(customers_router)
 app.include_router(inventory_router)
 app.include_router(bookings_router)
@@ -85,4 +86,12 @@ app.include_router(audio_archive_router)
 def home():
     return {
         "message": "VoiceBook Backend is running"
+    }
+
+
+@app.get("/health")
+def health():
+    return {
+        "status": "healthy",
+        "service": "voicebook-backend"
     }

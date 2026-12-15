@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
+from app.core.security import get_current_owner
 from app.models.database_models import Booking
 
 
@@ -42,7 +43,8 @@ class BookingCreate(BaseModel):
 
 @router.get("/")
 def get_bookings(
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
 ):
     bookings = db.query(Booking).all()
     return bookings
@@ -51,7 +53,8 @@ def get_bookings(
 @router.post("/")
 def create_booking(
     booking_data: BookingCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
 ):
     booking = Booking(
         customer_id=booking_data.customer_id,

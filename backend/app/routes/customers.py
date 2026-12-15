@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.database.connection import get_db
 from app.models.database_models import Customer, CustomerAlias
 from app.services.matching import suggest_similar_customers
+from app.core.security import get_current_owner
 
 
 router = APIRouter(
@@ -69,7 +70,8 @@ class AliasCreate(BaseModel):
 
 @router.get("/")
 def get_customers(
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
 ):
     return db.query(Customer).all()
 
@@ -77,7 +79,8 @@ def get_customers(
 @router.post("/")
 def create_customer(
     customer_data: CustomerCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
 ):
     customer = Customer(
         name=customer_data.name,
@@ -99,7 +102,8 @@ def create_customer(
 @router.get("/similar")
 def check_similar_customers(
     name: str = Query(min_length=1, max_length=100),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
 ):
     """
     Suggests possible existing customer matches.
@@ -134,7 +138,8 @@ def check_similar_customers(
 def add_customer_alias(
     customer_id: int = ApiPath(gt=0),
     alias_data: AliasCreate = ...,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
 ):
     """
     Records a confirmed customer alias.
@@ -180,7 +185,8 @@ def add_customer_alias(
 @router.get("/{customer_id}/aliases")
 def get_customer_aliases(
     customer_id: int = ApiPath(gt=0),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
 ):
     customer = db.query(Customer).filter(
         Customer.customer_id == customer_id
@@ -212,7 +218,8 @@ def get_customer_aliases(
 @router.get("/{customer_id}/balance")
 def get_customer_balance(
     customer_id: int = ApiPath(gt=0),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
 ):
     from app.models.database_models import Booking, Payment
 
@@ -288,7 +295,8 @@ def get_customer_balance(
 @router.get("/{customer_id}/orders")
 def get_customer_orders(
     customer_id: int = ApiPath(gt=0),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
 ):
     from app.models.database_models import Booking, BookingItem, Inventory
 

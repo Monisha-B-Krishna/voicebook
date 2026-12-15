@@ -1,69 +1,175 @@
 """
-Resolution helpers: bridges the NLP layer's NAME-based output
-(customer_name="Raju", item="chairs") to the database's ID-based schema
-(customer_id, item_id).
+Catalogue-aware resolution helpers for VoiceBook.
 
-This is the actual "glue" between Monisha's NLU output and Kiruba's
-existing booking/payment/return endpoints.
+Supports:
+- Inventory codes
+- Exact English and Kannada names
+- Explicit aliases
+- Word-level fuzzy matching
+- Conservative phonetic matching for common transliteration variations
+
+Ambiguous matches are rejected.
 """
 
 import difflib
+import re
+import unicodedata
+
 from sqlalchemy.orm import Session
 
 from app.models.database_models import Customer, CustomerAlias, Inventory
+from app.services.item_aliases import (
+    ITEM_CODE_ALIASES,
+    AMBIGUOUS_ITEM_WORDS,
+    QUANTITY_WORDS,
+)
 
 
-# Explicit alias table: maps common spoken words (English, Kannada
-# transliteration, or code-mixed) to a substring that should match the
-# canonical inventory item_name. Checked BEFORE fuzzy matching, since
-# fuzzy string similarity alone was producing low-confidence matches
-# (e.g. "chairs" -> "Plastic Chair" at only 0.53) and completely missing
-# valid domain words like "kaipatre" that aren't textually similar enough
-# to "Pathre" for difflib to catch on its own.
-#
-# NOTE FOR THE TEAM: this list is a starting point built from the example
-# sentences in the project proposal/abstract - it should grow as real
-# owner speech reveals more item name variants. Whoever owns inventory
-# data (Kiruba) should review/extend this alongside seed.py.
 ITEM_ALIASES = {
-    "chair": "chair",
-    "chairs": "chair",
-    "cheeru": "chair",
-    "plate": "plate",
-    "plates": "plate",
-    "pathre": "pathre",
-    "vessel": "pathre",
-    "vessels": "pathre",
-    "kaipatre": "pathre",   # hand-vessel - treated as the general vessel/pathre category
-    "kaipathre": "pathre",
-    "table": "table",
-    "tables": "table",
-    "tent": "tent",
-    "canopy": "tent",
-    "mat": "mat",
-    "mats": "mat",
-    "light": "light",
-    "lights": "light",
+    "chair": "plastic chair",
+    "chairs": "plastic chair",
+    "cheeru": "plastic chair",
+    "plastic chair": "plastic chair",
+    "plastic chairs": "plastic chair",
+
+    "steel plate": "steel plate",
+    "plates": "steel plate",
+    "plate": "steel plate",
+
+    "coffee filter": "coffee filter",
+    "coffee flask": "coffee flask",
+
+    "vehicle rent": "vehicle rent",
+    "vehicle rental": "vehicle rent",
 }
 
+STOP_WORDS = {
+    "the", "a", "an", "of", "for", "and",
+    "item", "items", "please", "book", "booking",
+    " ಬೇಕು",
+}
 
-def find_or_create_customer(db: Session, name: str, phone: str = None) -> Customer:
-    """
-    Looks up a customer by name (case-insensitive), then by confirmed
-    alias, and only creates a new customer if neither matches.
+VOWELS = set("aeiou")
 
-    Per team decision: aliases are NEVER auto-detected or auto-merged here.
-    They only exist in the alias table after the owner has explicitly
-    confirmed "yes, same person" via voice (see /customers/similar and
-    /customers/{id}/aliases in routes/customers.py) - this function just
-    reads whatever's already been confirmed, it doesn't do any fuzzy
-    guessing itself.
+
+def _normalize(value: str) -> str:
+    """Normalize text while preserving Kannada and other Unicode marks."""
+    value = unicodedata.normalize("NFKC", value or "")
+    value = value.casefold().strip()
+    value = re.sub(r"[\s\-_]+", " ", value)
+
+    # Keep letters, numbers, whitespace and Unicode combining marks.
+    value = "".join(
+        char for char in value
+        if char.isspace()
+        or unicodedata.category(char)[0] in {"L", "N", "M"}
+    )
+
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def _tokens(value: str) -> list[str]:
+    """Return meaningful normalized words."""
+    return [
+        token
+        for token in _normalize(value).split()
+        if token and token not in STOP_WORDS
+    ]
+
+
+def _phonetic_key(token: str) -> str:
     """
+    Lightweight vowel-insensitive key for Latin transliterations.
+
+    Example:
+        dabari -> dbr
+        dubri  -> dbr
+
+    This is only a candidate-generation aid. Ambiguity checks
+    still decide whether an item can be resolved.
+    """
+    if not token or not token.isascii() or len(token) < 4:
+        return ""
+
+    token = token.casefold()
+    consonants = "".join(char for char in token if char not in VOWELS)
+
+    # Collapse repeated consonants.
+    consonants = re.sub(r"(.)\1+", r"\1", consonants)
+
+    return consonants if len(consonants) >= 2 else ""
+
+
+def _token_similarity(left: str, right: str) -> float:
+    """Compare two words using spelling and phonetic similarity."""
+    if left == right:
+        return 1.0
+
+    left_phonetic = _phonetic_key(left)
+    right_phonetic = _phonetic_key(right)
+
+    if left_phonetic and left_phonetic == right_phonetic:
+        return 0.94
+
+    return difflib.SequenceMatcher(
+        None, left, right
+    ).ratio()
+
+
+def _name_similarity(query: str, candidate: str) -> float:
+    """Compare a spoken item phrase against one catalogue name."""
+    query_normalized = _normalize(query)
+    candidate_normalized = _normalize(candidate)
+
+    if not query_normalized or not candidate_normalized:
+        return 0.0
+
+    if query_normalized == candidate_normalized:
+        return 1.0
+
+    if query_normalized in candidate_normalized:
+        return 0.91
+
+    query_tokens = _tokens(query_normalized)
+    candidate_tokens = _tokens(candidate_normalized)
+
+    if not query_tokens or not candidate_tokens:
+        return 0.0
+
+    # Every query word must have a reasonably good counterpart.
+    token_scores = []
+
+    for query_token in query_tokens:
+        best = max(
+            _token_similarity(query_token, candidate_token)
+            for candidate_token in candidate_tokens
+        )
+        token_scores.append(best)
+
+    token_score = sum(token_scores) / len(token_scores)
+
+    whole_phrase_score = difflib.SequenceMatcher(
+        None,
+        query_normalized,
+        candidate_normalized
+    ).ratio()
+
+    # Token matching helps with ASR errors in one word of a phrase.
+    return max(token_score, whole_phrase_score)
+
+
+def find_or_create_customer(
+    db: Session,
+    name: str,
+    phone: str = None
+) -> Customer:
+    """Look up a customer by name or confirmed alias; otherwise create."""
     existing = (
         db.query(Customer)
         .filter(Customer.name.ilike(name.strip()))
         .first()
     )
+
     if existing:
         return existing
 
@@ -72,92 +178,274 @@ def find_or_create_customer(db: Session, name: str, phone: str = None) -> Custom
         .filter(CustomerAlias.alias_name.ilike(name.strip()))
         .first()
     )
-    if alias_match:
-        return db.query(Customer).filter(Customer.customer_id == alias_match.customer_id).first()
 
-    new_customer = Customer(name=name.strip(), phone=phone, address=None)
+    if alias_match:
+        return (
+            db.query(Customer)
+            .filter(
+                Customer.customer_id == alias_match.customer_id
+            )
+            .first()
+        )
+
+    new_customer = Customer(
+        name=name.strip(),
+        phone=phone,
+        address=None
+    )
+
     db.add(new_customer)
-    db.flush()  # get the new customer_id without committing yet
+    db.flush()
+
     return new_customer
 
 
-def suggest_similar_customers(db: Session, name: str, cutoff: float = 0.6):
-    """
-    Returns a list of existing customers whose names are similar to the
-    given name, WITHOUT merging anything automatically. Intended for a
-    human (owner/admin) to review and confirm "yes this is the same
-    person" via voice (see /customers/similar in routes/customers.py).
-
-    DOCUMENTED LIMITATION (tested Aug 2026, not fixed - see project report):
-    This uses plain character-level string similarity (difflib), which
-    only catches name variants that share overlapping SUBSTRINGS - e.g.
-    "Raju" vs "Raju anna" scores high since one is literally contained in
-    the other. It does NOT catch real Indian nickname patterns like
-    "Rajashekar" -> "Raju" (measured similarity: 0.43, well below the 0.6
-    cutoff), even though any Kannada speaker would immediately recognize
-    "Raju" as a common nickname derived from "Rajashekar".
-
-    This is a genuine, known limitation of edit-distance-based matching
-    for nickname resolution - it doesn't encode cultural/linguistic
-    knowledge about how nicknames are actually formed. A more complete
-    solution would need either:
-      (a) a curated common-name-variant dictionary (Raja*->Raju,
-          Krishna->Krishna anna, etc.), or
-      (b) phonetic matching (Soundex/Metaphone-style algorithms)
-    Lowering the cutoff was considered and rejected - it trades this
-    false-negative problem for false positives (unrelated names getting
-    incorrectly flagged as possible matches), which is a worse failure
-    mode for a system handling real customer data and money.
-    """
+def suggest_similar_customers(
+    db: Session,
+    name: str,
+    cutoff: float = 0.6
+):
+    """Suggest similar customer names without automatically merging."""
     all_customers = db.query(Customer).all()
     matches = []
+
     for cust in all_customers:
-        score = difflib.SequenceMatcher(None, name.lower(), cust.name.lower()).ratio()
-        if score >= cutoff and cust.name.lower() != name.lower():
+        score = difflib.SequenceMatcher(
+            None,
+            name.casefold(),
+            cust.name.casefold()
+        ).ratio()
+
+        if score >= cutoff and cust.name.casefold() != name.casefold():
             matches.append((cust, score))
+
     matches.sort(key=lambda x: x[1], reverse=True)
     return matches
 
 
-def resolve_item_id(db: Session, item_name: str, cutoff: float = 0.5):
+def resolve_item_id(
+    db: Session,
+    item_name: str,
+    cutoff: float = 0.78
+):
     """
-    Resolves an NLU item string (e.g. "chair", "pathre", "kaipatre")
-    against the Inventory table. Returns (Inventory row, match_score) or
-    (None, 0) if nothing matches well enough.
+    Resolve spoken items against the active catalogue.
 
-    Matching order:
-    1. Alias table (ITEM_ALIASES above) - explicit, deterministic, highest
-       confidence for known domain vocabulary.
-    2. Exact substring match against inventory item_name.
-    3. Fuzzy string similarity as a last resort.
+    Uses exact matches first, then aliases, substrings and
+    qualifier-aware spelling/phonetic similarity.
     """
-    if not item_name:
+    if not item_name or not item_name.strip():
         return None, 0.0
 
-    all_items = db.query(Inventory).all()
+    all_items = (
+        db.query(Inventory)
+        .filter(Inventory.is_active.is_(True))
+        .order_by(Inventory.item_id)
+        .all()
+    )
+
     if not all_items:
         return None, 0.0
 
-    item_name_lower = item_name.strip().lower()
+    query = _normalize(item_name)
+    if not query:
+        return None, 0.0
 
-    # 1. Alias table lookup
-    canonical = ITEM_ALIASES.get(item_name_lower)
+    # Resolve complete aliases BEFORE removing quantity words.
+    # Words such as one, two and three can distinguish catalogue items.
+    if query in AMBIGUOUS_ITEM_WORDS:
+        return None, 0.0
+
+    alias_code = ITEM_CODE_ALIASES.get(query)
+    if alias_code:
+        alias_matches = [
+            item for item in all_items
+            if item.inventory_code
+            and str(item.inventory_code) == alias_code
+        ]
+
+        if len(alias_matches) == 1:
+            return alias_matches[0], 0.98
+
+        return None, 0.0
+
+    # Quantity words are not part of item identity.
+    query_parts = [
+        token for token in query.split()
+        if token not in QUANTITY_WORDS
+    ]
+    query = " ".join(query_parts)
+
+    if not query:
+        return None, 0.0
+
+    query_tokens = set(_tokens(query))
+
+    # A generic ambiguous word must never identify an item alone.
+    if query in AMBIGUOUS_ITEM_WORDS:
+        return None, 0.0
+
+    # Resolve exact spoken aliases through the real inventory code.
+    alias_code = ITEM_CODE_ALIASES.get(query)
+    if alias_code:
+        alias_matches = [
+            item for item in all_items
+            if item.inventory_code
+            and str(item.inventory_code) == alias_code
+        ]
+
+        if len(alias_matches) == 1:
+            return alias_matches[0], 0.98
+
+        # Missing or duplicate active inventory codes are not guessed.
+        return None, 0.0
+
+    # 1. Exact inventory code.
+    code_matches = [
+        item for item in all_items
+        if item.inventory_code
+        and _normalize(item.inventory_code) == query
+    ]
+
+    if len(code_matches) == 1:
+        return code_matches[0], 1.0
+    if len(code_matches) > 1:
+        return None, 0.0
+
+    # Build searchable English and Kannada names.
+    searchable = []
+    for item in all_items:
+        names = [item.item_name]
+        if item.item_name_kn:
+            names.append(item.item_name_kn)
+
+        for name in names:
+            normalized = _normalize(name)
+            if normalized:
+                searchable.append((item, normalized))
+
+    # 2. Exact catalogue name.
+    exact_matches = {
+        item.item_id: item
+        for item, name in searchable
+        if name == query
+    }
+
+    if len(exact_matches) == 1:
+        return next(iter(exact_matches.values())), 1.0
+    if len(exact_matches) > 1:
+        return None, 0.0
+
+    # 3. Explicit aliases.
+    canonical = ITEM_ALIASES.get(query)
     if canonical:
-        for inv in all_items:
-            if canonical in inv.item_name.lower():
-                return inv, 1.0
+        alias_matches = {
+            item.item_id: item
+            for item, name in searchable
+            if name == _normalize(canonical)
+        }
+        if len(alias_matches) == 1:
+            return next(iter(alias_matches.values())), 0.95
+        if len(alias_matches) > 1:
+            return None, 0.0
 
-    # 2. Exact substring match (e.g. "chair" in "plastic chair")
-    for inv in all_items:
-        if item_name_lower in inv.item_name.lower():
-            return inv, 1.0
+    # 4. Unique substring match.
+    substring_matches = {
+        item.item_id: item
+        for item, name in searchable
+        if query in name or name in query
+    }
 
-    # 3. Fuzzy string matching, case-insensitive on both sides
-    names_lower_map = {inv.item_name.lower(): inv for inv in all_items}
-    close = difflib.get_close_matches(item_name_lower, list(names_lower_map.keys()), n=1, cutoff=cutoff)
-    if close:
-        matched_inv = names_lower_map[close[0]]
-        score = difflib.SequenceMatcher(None, item_name_lower, close[0]).ratio()
-        return matched_inv, score
+    if len(substring_matches) == 1:
+        return next(iter(substring_matches.values())), 0.90
+    if len(substring_matches) > 1:
+        return None, 0.0
 
-    return None, 0.0
+    # 5. Score candidates, rewarding matching spoken qualifiers
+    # and penalizing catalogue-only qualifiers.
+    best_scores = {}
+
+    for item, candidate_name in searchable:
+        score = _name_similarity(query, candidate_name)
+        candidate_tokens = set(_tokens(candidate_name))
+
+        if query_tokens and candidate_tokens:
+            matched_tokens = sum(
+                1 for token in query_tokens
+                if any(
+                    _token_similarity(token, candidate_token) >= 0.75
+                    for candidate_token in candidate_tokens
+                )
+            )
+
+            coverage = matched_tokens / len(query_tokens)
+            extra_ratio = (
+                len(candidate_tokens - query_tokens)
+                / max(len(candidate_tokens), 1)
+            )
+
+            adjusted_score = (
+                0.70 * score
+                + 0.25 * coverage
+                + 0.05 * (1.0 - extra_ratio)
+            )
+        else:
+            adjusted_score = score
+
+        previous = best_scores.get(item.item_id)
+        if previous is None or adjusted_score > previous[0]:
+            best_scores[item.item_id] = (adjusted_score, item, score)
+
+    if not best_scores:
+        return None, 0.0
+
+    ranked = sorted(
+        best_scores.values(),
+        key=lambda entry: entry[0],
+        reverse=True
+    )
+
+    best_adjusted, best_item, raw_score = ranked[0]
+
+    if raw_score < cutoff:
+        return None, 0.0
+
+    # Prefer the most specific catalogue name that matches all
+    # spoken words, without adding unspoken qualifiers.
+    if len(ranked) > 1:
+        best_tokens = set(_tokens(_normalize(best_item.item_name)))
+
+        best_coverage = sum(
+            1 for token in query_tokens
+            if any(
+                _token_similarity(token, candidate_token) >= 0.75
+                for candidate_token in best_tokens
+            )
+        ) / max(len(query_tokens), 1)
+
+        second_adjusted, second_item, second_raw = ranked[1]
+        second_tokens = set(_tokens(_normalize(second_item.item_name)))
+
+        second_coverage = sum(
+            1 for token in query_tokens
+            if any(
+                _token_similarity(token, candidate_token) >= 0.75
+                for candidate_token in second_tokens
+            )
+        ) / max(len(query_tokens), 1)
+
+        best_extras = len(best_tokens - query_tokens)
+        second_extras = len(second_tokens - query_tokens)
+
+        if (
+            best_coverage == 1.0
+            and second_coverage == 1.0
+            and best_extras != second_extras
+        ):
+            if best_extras > second_extras:
+                return None, 0.0
+        elif best_adjusted - second_adjusted < 0.05:
+            return None, 0.0
+
+    return best_item, raw_score
+

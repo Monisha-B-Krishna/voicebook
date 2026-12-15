@@ -100,6 +100,10 @@ def process_voice_transaction(
     cancel_txns = [
         t for t in nlu_result.transactions if t.intent == "CANCEL"
     ]
+    inventory_update_txns = [
+        t for t in nlu_result.transactions
+        if t.intent == "INVENTORY_UPDATE"
+    ]
 
     results = {
         "bookings": [],
@@ -108,6 +112,7 @@ def process_voice_transaction(
         "queries": [],
         "completions": [],
         "cancellations": [],
+        "inventory_updates": [],
         "errors": [],
     }
 
@@ -145,6 +150,10 @@ def process_voice_transaction(
     ]
     cancel_txns = [
         txn for txn in cancel_txns if id(txn) not in unresolved_ids
+    ]
+    inventory_update_txns = [
+        txn for txn in inventory_update_txns
+        if id(txn) not in unresolved_ids
     ]
 
     try:
@@ -664,6 +673,137 @@ def process_voice_transaction(
             apply_status_change(
                 txn, "cancelled", "cancellations", "Cancel"
             )
+
+        # ---------------- INVENTORY UPDATES ----------------
+
+        for txn in inventory_update_txns:
+            if not txn.item or not txn.item.strip():
+                results["errors"].append(
+                    "Inventory update has no item name. Update skipped."
+                )
+                continue
+
+            if txn.total_stock is None and txn.rental_price is None:
+                results["errors"].append(
+                    f"No stock or rental price supplied for "
+                    f"'{txn.item}'. Update skipped."
+                )
+                continue
+
+            inv, score = resolve_item_id(db, txn.item)
+
+            if inv is None:
+                results["errors"].append(
+                    f"Could not confidently match inventory item "
+                    f"'{txn.item}'. Update skipped."
+                )
+                continue
+
+            if (
+                txn.rental_price is not None
+                and Decimal(str(txn.rental_price)) < 0
+            ):
+                results["errors"].append(
+                    f"Rental price cannot be negative for "
+                    f"'{inv.item_name}'. Update skipped."
+                )
+                continue
+
+            if txn.total_stock is not None:
+                if inv.is_service:
+                    results["errors"].append(
+                        f"'{inv.item_name}' is a service item. "
+                        "Physical stock cannot be updated."
+                    )
+                    continue
+
+                if txn.total_stock < 0:
+                    results["errors"].append(
+                        f"Total stock cannot be negative for "
+                        f"'{inv.item_name}'. Update skipped."
+                    )
+                    continue
+
+                # Count all non-cancelled booking quantities that
+                # have not yet been recorded as returned.
+                booked_items = (
+                    db.query(BookingItem, Booking.event_date)
+                    .join(
+                        Booking,
+                        Booking.booking_id == BookingItem.booking_id,
+                    )
+                    .filter(
+                        BookingItem.item_id == inv.item_id,
+                        Booking.status.notin_(CANCELLED_STATUSES),
+                    )
+                    .all()
+                )
+
+                outstanding_by_date = {}
+
+                for booked_item, event_date in booked_items:
+                    returned_quantity = get_returned_quantity(
+                        db,
+                        booked_item.booking_id,
+                        inv.item_id,
+                    )
+                    remaining_quantity = max(
+                        0,
+                        booked_item.quantity - returned_quantity,
+                    )
+                    outstanding_by_date[event_date] = (
+                        outstanding_by_date.get(event_date, 0)
+                        + remaining_quantity
+                    )
+
+                max_outstanding = max(
+                    outstanding_by_date.values(),
+                    default=0,
+                )
+
+                if txn.total_stock < max_outstanding:
+                    results["errors"].append(
+                        f"Cannot set '{inv.item_name}' stock to "
+                        f"{txn.total_stock}. There are "
+                        f"{max_outstanding} units are required "
+                        "on the busiest event date across "
+                        "non-cancelled bookings. "
+                        "Update skipped."
+                    )
+                    continue
+
+            previous_stock = inv.available_quantity
+            previous_price = inv.rental_price
+
+            if txn.total_stock is not None:
+                inv.available_quantity = txn.total_stock
+
+            if txn.rental_price is not None:
+                inv.rental_price = Decimal(str(txn.rental_price))
+
+            results["inventory_updates"].append({
+                "item_id": inv.item_id,
+                "item": inv.item_name,
+                "previous_total_stock": previous_stock,
+                "total_stock": inv.available_quantity,
+                "previous_rental_price": (
+                    float(previous_price)
+                    if previous_price is not None else None
+                ),
+                "rental_price": (
+                    float(inv.rental_price)
+                    if inv.rental_price is not None else None
+                ),
+                "updated_stock": txn.total_stock is not None,
+                "updated_price": txn.rental_price is not None,
+            })
+
+            if score < 1.0:
+                results["errors"].append(
+                    f"NOTE: '{txn.item}' matched "
+                    f"'{inv.item_name}' with confidence "
+                    f"{score:.2f}. Verify the item."
+                )
 
         # ---------------- UTTERANCE LOG ----------------
 

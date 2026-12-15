@@ -1,5 +1,4 @@
-
-"""
+﻿"""
 NLUResult schema - validates structured JSON returned by the NLU layer.
 """
 
@@ -16,6 +15,7 @@ class IntentType(str, Enum):
     QUERY = "QUERY"
     COMPLETE = "COMPLETE"
     CANCEL = "CANCEL"
+    INVENTORY_UPDATE = "INVENTORY_UPDATE"
     UNKNOWN = "UNKNOWN"
 
 
@@ -54,6 +54,16 @@ class Transaction(BaseModel):
         description="'advance', 'balance', or 'full'.",
     )
 
+    total_stock: Optional[int] = Field(
+        default=None,
+        description="New total owned stock quantity for an inventory update.",
+    )
+
+    rental_price: Optional[float] = Field(
+        default=None,
+        description="New rental price per unit in INR for an inventory update.",
+    )
+
     needs_clarification: Optional[str] = Field(
         default=None,
         description="Field requiring clarification before saving.",
@@ -71,6 +81,20 @@ class Transaction(BaseModel):
     def amount_must_be_positive(cls, v):
         if v is not None and v < 0:
             raise ValueError("amount cannot be negative")
+        return v
+
+    @field_validator("total_stock")
+    @classmethod
+    def total_stock_must_be_non_negative(cls, v):
+        if v is not None and v < 0:
+            raise ValueError("total_stock cannot be negative")
+        return v
+
+    @field_validator("rental_price")
+    @classmethod
+    def rental_price_must_be_non_negative(cls, v):
+        if v is not None and v < 0:
+            raise ValueError("rental_price cannot be negative")
         return v
 
 

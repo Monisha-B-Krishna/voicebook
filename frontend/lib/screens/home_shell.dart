@@ -1,19 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import '../providers/app_data_provider.dart';
+import '../providers/owner_auth_provider.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
+
 import 'home_screen.dart';
 import 'bookings_screen.dart';
 import 'customers_screen.dart';
 import 'inventory_screen.dart';
 import 'reports_screen.dart';
+import 'owner_login_screen.dart';
 
-/// Bottom-nav shell wrapping the five main screens. Also responsible for
-/// the initial fetch of real data from the backend on app startup -
-/// AppDataProvider starts EMPTY now (no more hardcoded mock seed data),
-/// so this fetch is what actually populates the app with real customers,
-/// inventory, bookings, and payments.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
 
@@ -23,21 +22,51 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  bool _initialFetchStarted = false;
 
-  @override
-  void initState() {
-    super.initState();
-    // Fetch real data once the widget tree is built and providers exist.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final api = context.read<ApiService>();
-      context.read<AppDataProvider>().refreshFromBackend(api);
-    });
+  void _goToTab(int i) {
+    setState(() => _index = i);
   }
 
-  void _goToTab(int i) => setState(() => _index = i);
+  Future<void> _loadBackendData() async {
+    if (_initialFetchStarted) return;
+
+    _initialFetchStarted = true;
+
+    final api = context.read<ApiService>();
+    await context.read<AppDataProvider>().refreshFromBackend(api);
+  }
 
   @override
   Widget build(BuildContext context) {
+    final auth = context.watch<OwnerAuthProvider>();
+
+    if (auth.isRestoring) {
+      return const Scaffold(
+        body: Center(
+          child: CircularProgressIndicator(),
+        ),
+      );
+    }
+
+    if (!auth.isOwner) {
+      _initialFetchStarted = false;
+
+      return const OwnerLoginScreen(
+        popOnSuccess: false,
+      );
+    }
+
+    if (!_initialFetchStarted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+
+        if (context.read<OwnerAuthProvider>().isOwner) {
+          _loadBackendData();
+        }
+      });
+    }
+
     final data = context.watch<AppDataProvider>();
 
     final screens = [
@@ -52,19 +81,31 @@ class _HomeShellState extends State<HomeShell> {
       body: Column(
         children: [
           if (data.isLoading)
-            const LinearProgressIndicator(minHeight: 2, color: AppTheme.primary),
+            const LinearProgressIndicator(
+              minHeight: 2,
+              color: AppTheme.primary,
+            ),
           if (data.loadError != null)
             Container(
               width: double.infinity,
-              color: AppTheme.danger.withOpacity(0.1),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              color: AppTheme.danger.withValues(alpha: 0.1),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 8,
+              ),
               child: Text(
                 'Could not load data from backend: ${data.loadError}',
-                style: const TextStyle(color: AppTheme.danger, fontSize: 12.5),
+                style: const TextStyle(
+                  color: AppTheme.danger,
+                  fontSize: 12.5,
+                ),
               ),
             ),
           Expanded(
-            child: IndexedStack(index: _index, children: screens),
+            child: IndexedStack(
+              index: _index,
+              children: screens,
+            ),
           ),
         ],
       ),
@@ -72,17 +113,33 @@ class _HomeShellState extends State<HomeShell> {
         selectedIndex: _index,
         onDestinationSelected: _goToTab,
         backgroundColor: Colors.white,
-        indicatorColor: AppTheme.primary.withOpacity(0.12),
+        indicatorColor: AppTheme.primary.withValues(alpha: 0.12),
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Home'),
           NavigationDestination(
-              icon: Icon(Icons.event_note_outlined), selectedIcon: Icon(Icons.event_note), label: 'Bookings'),
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home),
+            label: 'Home',
+          ),
           NavigationDestination(
-              icon: Icon(Icons.people_alt_outlined), selectedIcon: Icon(Icons.people_alt), label: 'Customers'),
+            icon: Icon(Icons.event_note_outlined),
+            selectedIcon: Icon(Icons.event_note),
+            label: 'Bookings',
+          ),
           NavigationDestination(
-              icon: Icon(Icons.inventory_2_outlined), selectedIcon: Icon(Icons.inventory_2), label: 'Inventory'),
+            icon: Icon(Icons.people_alt_outlined),
+            selectedIcon: Icon(Icons.people_alt),
+            label: 'Customers',
+          ),
           NavigationDestination(
-              icon: Icon(Icons.bar_chart_outlined), selectedIcon: Icon(Icons.bar_chart), label: 'Reports'),
+            icon: Icon(Icons.inventory_2_outlined),
+            selectedIcon: Icon(Icons.inventory_2),
+            label: 'Inventory',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.bar_chart_outlined),
+            selectedIcon: Icon(Icons.bar_chart),
+            label: 'Reports',
+          ),
         ],
       ),
     );

@@ -1,4 +1,3 @@
-
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -18,16 +17,31 @@ class ApiService {
             connectTimeout: const Duration(seconds: 8),
             receiveTimeout: const Duration(seconds: 30),
           ),
-        );
+        ) {
+    _dio.interceptors.add(
+      InterceptorsWrapper(
+        onError: (error, handler) {
+          if (error.response?.statusCode == 401) {
+            onUnauthorized?.call();
+          }
+
+          handler.next(error);
+        },
+      ),
+    );
+  }
 
   final String baseUrl;
   final Dio _dio;
+
   String? authToken;
 
+  // Called when a protected API request returns HTTP 401.
+  Future<void> Function()? onUnauthorized;
+
   Options get _authOptions => Options(
-        headers: authToken == null
-            ? null
-            : {'Authorization': 'Bearer $authToken'},
+        headers:
+            authToken == null ? null : {'Authorization': 'Bearer $authToken'},
       );
 
   // ---------- Voice processing ----------
@@ -100,8 +114,7 @@ class ApiService {
       ),
       if (transcript != null && transcript.trim().isNotEmpty)
         'transcript': transcript,
-      if (language != null && language.trim().isNotEmpty)
-        'language': language,
+      if (language != null && language.trim().isNotEmpty) 'language': language,
     });
 
     final res = await _dio.post(
@@ -157,6 +170,31 @@ class ApiService {
     }
 
     return body['results'] as Map<String, dynamic>;
+  }
+
+  // ---------- Owner inventory management ----------
+
+  Future<Map<String, dynamic>> updateInventory({
+    required int itemId,
+    int? totalStock,
+    double? rentalPrice,
+  }) async {
+    if (totalStock == null && rentalPrice == null) {
+      throw ArgumentError(
+        'Provide total stock, rental price, or both.',
+      );
+    }
+
+    final res = await _dio.put(
+      '$baseUrl/inventory/$itemId',
+      data: {
+        if (totalStock != null) 'total_stock': totalStock,
+        if (rentalPrice != null) 'rental_price': rentalPrice,
+      },
+      options: _authOptions,
+    );
+
+    return Map<String, dynamic>.from(res.data as Map);
   }
 
   // ---------- Read-only data fetches ----------
@@ -237,8 +275,7 @@ class ApiService {
     final customers = await fetchCustomers();
 
     final match = customers.firstWhere(
-      (c) => (c['name'] as String).toLowerCase() ==
-          customerName.toLowerCase(),
+      (c) => (c['name'] as String).toLowerCase() == customerName.toLowerCase(),
       orElse: () => {},
     );
 
@@ -258,8 +295,7 @@ class ApiService {
     final customers = await fetchCustomers();
 
     final match = customers.firstWhere(
-      (c) => (c['name'] as String).toLowerCase() ==
-          customerName.toLowerCase(),
+      (c) => (c['name'] as String).toLowerCase() == customerName.toLowerCase(),
       orElse: () => {},
     );
 

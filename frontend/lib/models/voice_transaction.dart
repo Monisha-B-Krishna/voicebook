@@ -36,6 +36,7 @@ class VoiceTransaction {
   final int? quantity;
   final double? amount;
   final String? paymentType;
+  final String? needsClarification;
 
   VoiceTransaction({
     required this.intent,
@@ -45,6 +46,7 @@ class VoiceTransaction {
     this.quantity,
     this.amount,
     this.paymentType,
+    this.needsClarification,
   });
 
   factory VoiceTransaction.fromJson(Map<String, dynamic> json) {
@@ -56,6 +58,7 @@ class VoiceTransaction {
       quantity: json['quantity'] as int?,
       amount: (json['amount'] as num?)?.toDouble(),
       paymentType: json['payment_type'] as String?,
+      needsClarification: json['needs_clarification'] as String?,
     );
   }
 
@@ -79,6 +82,7 @@ class VoiceTransaction {
         'quantity': quantity,
         'amount': amount,
         'payment_type': paymentType,
+        'needs_clarification': needsClarification,
       };
 
   VoiceTransaction copyWith({
@@ -89,6 +93,7 @@ class VoiceTransaction {
     int? quantity,
     double? amount,
     String? paymentType,
+    String? needsClarification,
   }) {
     return VoiceTransaction(
       intent: intent ?? this.intent,
@@ -98,6 +103,7 @@ class VoiceTransaction {
       quantity: quantity ?? this.quantity,
       amount: amount ?? this.amount,
       paymentType: paymentType ?? this.paymentType,
+      needsClarification: needsClarification ?? this.needsClarification,
     );
   }
 }

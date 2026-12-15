@@ -1,5 +1,15 @@
 
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+from fastapi import (
+    APIRouter,
+    UploadFile,
+    File,
+    Form,
+    HTTPException,
+    Depends,
+)
+
+from app.core.security import get_current_owner
+
 from app.services.minio_client import (
     archive_uploaded_audio,
     list_uploaded_audio,
@@ -43,6 +53,7 @@ async def upload_audio(
     file: UploadFile = File(...),
     transcript: str = Form(default=None),
     language: str = Form(default=None),
+    owner: dict = Depends(get_current_owner),
 ):
     filename = file.filename or "audio"
     extension = filename.lower().rsplit(".", 1)
@@ -108,7 +119,9 @@ async def upload_audio(
 
 
 @router.get("/")
-def get_audio_archive():
+def get_audio_archive(
+    owner: dict = Depends(get_current_owner),
+):
     try:
         recordings = list_uploaded_audio()
 
@@ -127,7 +140,10 @@ def get_audio_archive():
 
 
 @router.delete("/{audio_id}")
-def remove_audio_archive(audio_id: int):
+def remove_audio_archive(
+    audio_id: int,
+    owner: dict = Depends(get_current_owner),
+):
     deleted = delete_uploaded_audio(audio_id)
 
     if not deleted:

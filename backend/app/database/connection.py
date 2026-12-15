@@ -1,8 +1,14 @@
+﻿import os
+from pathlib import Path
 
-import os
-
+from dotenv import load_dotenv
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+
+
+# Load project environment variables before reading DATABASE_URL.
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+load_dotenv(PROJECT_ROOT / ".env")
 
 
 DATABASE_URL = os.getenv(

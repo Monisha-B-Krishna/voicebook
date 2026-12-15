@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
 from app.models.database_models import Booking, Payment
+from app.core.security import get_current_owner
 
 
 router = APIRouter(
@@ -50,7 +51,8 @@ class PaymentCreate(BaseModel):
 
 @router.get("/")
 def get_payments(
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
 ):
     return db.query(Payment).all()
 
@@ -58,7 +60,8 @@ def get_payments(
 @router.post("/")
 def create_payment(
     payment_data: PaymentCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
 ):
     booking = db.query(Booking).filter(
         Booking.booking_id == payment_data.booking_id

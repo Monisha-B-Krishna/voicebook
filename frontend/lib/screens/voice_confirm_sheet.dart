@@ -121,6 +121,22 @@ class _VoiceConfirmSheetState extends State<VoiceConfirmSheet> {
   Future<void> _handleConfirm() async {
     if (_isSaving || _current.transactions.isEmpty) return;
 
+    final unresolved = _current.transactions.any(
+      (txn) => txn.needsClarification != null &&
+          txn.needsClarification!.trim().isNotEmpty,
+    );
+
+    if (unresolved) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Please remove transactions requiring clarification before saving.',
+          ),
+        ),
+      );
+      return;
+    }
+
     setState(() => _isSaving = true);
 
     // Allow Flutter to paint the saving indicator before the API call.
@@ -212,6 +228,10 @@ class _VoiceConfirmSheetState extends State<VoiceConfirmSheet> {
   @override
   Widget build(BuildContext context) {
     final hasAnyTransactions = _current.transactions.isNotEmpty;
+    final hasUnresolvedClarification = _current.transactions.any(
+      (txn) => txn.needsClarification != null &&
+          txn.needsClarification!.trim().isNotEmpty,
+    );
     final isBusy = _isListening || _isProcessingReply || _isSaving;
 
     return SafeArea(
@@ -296,7 +316,9 @@ class _VoiceConfirmSheetState extends State<VoiceConfirmSheet> {
                               fontSize: 14,
                             ),
                           ),
-                          if (_current.transactions.length > 1)
+                          if (_current.transactions.length > 1 ||
+                              (txn.needsClarification != null &&
+                                  txn.needsClarification!.trim().isNotEmpty))
                             IconButton(
                               icon: const Icon(
                                 Icons.close,
@@ -310,6 +332,26 @@ class _VoiceConfirmSheetState extends State<VoiceConfirmSheet> {
                             ),
                         ],
                       ),
+                      if (txn.needsClarification != null &&
+                          txn.needsClarification!.trim().isNotEmpty)
+                        Container(
+                          width: double.infinity,
+                          margin: const EdgeInsets.only(bottom: 10),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.orange.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.orange.shade300),
+                          ),
+                          child: Text(
+                            'Clarification needed: ${txn.needsClarification}. Remove this transaction before saving.',
+                            style: TextStyle(
+                              color: Colors.orange.shade900,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
                       if (txn.customerName != null)
                         _row(
                           context,
@@ -385,7 +427,9 @@ class _VoiceConfirmSheetState extends State<VoiceConfirmSheet> {
                         ),
                       ),
                     OutlinedButton.icon(
-                      onPressed: isBusy ? null : _listenForSpokenReply,
+                      onPressed: isBusy || hasUnresolvedClarification
+                          ? null
+                          : _listenForSpokenReply,
                       icon: _isListening
                           ? const Icon(Icons.mic, color: AppTheme.danger)
                           : _isProcessingReply || _isSaving
@@ -426,7 +470,9 @@ class _VoiceConfirmSheetState extends State<VoiceConfirmSheet> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: ElevatedButton(
-                      onPressed: isBusy ? null : _handleConfirm,
+                      onPressed: isBusy || hasUnresolvedClarification
+                          ? null
+                          : _handleConfirm,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppTheme.success,
                         padding: const EdgeInsets.symmetric(vertical: 14),

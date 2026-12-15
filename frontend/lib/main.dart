@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import 'providers/app_data_provider.dart';
 import 'providers/locale_provider.dart';
+import 'providers/owner_auth_provider.dart';
 import 'services/api_service.dart';
 import 'screens/home_shell.dart';
 import 'theme/app_theme.dart';
@@ -17,11 +19,27 @@ class VoiceBookApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
-        // Set baseUrl to your deployed FastAPI backend when ready, e.g.:
-        // ApiService(baseUrl: 'https://your-vps.com')
-        Provider<ApiService>(create: (_) => ApiService()),
-        ChangeNotifierProvider<AppDataProvider>(create: (_) => AppDataProvider()),
-        ChangeNotifierProvider<LocaleProvider>(create: (_) => LocaleProvider()),
+        Provider<ApiService>(
+          create: (_) => ApiService(),
+        ),
+        ChangeNotifierProvider<AppDataProvider>(
+          create: (_) => AppDataProvider(),
+        ),
+        ChangeNotifierProvider<LocaleProvider>(
+          create: (_) => LocaleProvider(),
+        ),
+        ChangeNotifierProvider<OwnerAuthProvider>(
+          create: (context) {
+            final api = context.read<ApiService>();
+            final auth = OwnerAuthProvider(api);
+
+            api.onUnauthorized = auth.handleUnauthorized;
+
+            auth.restoreSession();
+
+            return auth;
+          },
+        ),
       ],
       child: MaterialApp(
         title: 'VoiceBook',

@@ -6,7 +6,11 @@ import time
 import uuid
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
 from minio import Minio
 
 
@@ -19,12 +23,17 @@ MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin123")
 
 PLAYBACK_MINIO_ENDPOINT = os.getenv(
     "PLAYBACK_MINIO_ENDPOINT",
-    "10.159.185.7:9000",
+    "localhost:9000",
 )
 
 R2_ENDPOINT = os.getenv("R2_ENDPOINT", "")
 R2_ACCESS_KEY = os.getenv("R2_ACCESS_KEY", "")
 R2_SECRET_KEY = os.getenv("R2_SECRET_KEY", "")
+
+SUPABASE_S3_ENDPOINT = os.getenv("SUPABASE_S3_ENDPOINT", "")
+SUPABASE_S3_ACCESS_KEY = os.getenv("SUPABASE_S3_ACCESS_KEY", "")
+SUPABASE_S3_SECRET_KEY = os.getenv("SUPABASE_S3_SECRET_KEY", "")
+SUPABASE_S3_REGION = os.getenv("SUPABASE_S3_REGION", "")
 
 BRONZE_BUCKET = "voicebook-bronze"
 SILVER_BUCKET = "voicebook-silver"
@@ -36,6 +45,104 @@ _client = None
 _playback_client = None
 
 
+class SupabaseS3Response:
+    def __init__(self, body):
+        self.body = body
+
+    def read(self, *args, **kwargs):
+        return self.body.read(*args, **kwargs)
+
+    def close(self):
+        self.body.close()
+
+    def release_conn(self):
+        self.body.close()
+
+
+class SupabaseS3Client:
+    """Adapter exposing the MinIO-style methods used by VoiceBook."""
+
+    def __init__(self):
+        self.client = boto3.client(
+            "s3",
+            endpoint_url=SUPABASE_S3_ENDPOINT,
+            aws_access_key_id=SUPABASE_S3_ACCESS_KEY,
+            aws_secret_access_key=SUPABASE_S3_SECRET_KEY,
+            region_name=SUPABASE_S3_REGION,
+            config=Config(
+                signature_version="s3v4",
+                s3={"addressing_style": "path"},
+            ),
+        )
+
+    def bucket_exists(self, bucket):
+        try:
+            self.client.head_bucket(Bucket=bucket)
+            return True
+        except ClientError as exc:
+            status = exc.response.get("ResponseMetadata", {}).get(
+                "HTTPStatusCode"
+            )
+            if status == 404:
+                return False
+            raise
+
+    def make_bucket(self, bucket):
+        return self.client.create_bucket(Bucket=bucket)
+
+    def put_object(
+        self,
+        bucket,
+        object_name,
+        data,
+        length,
+        content_type="application/octet-stream",
+    ):
+        return self.client.put_object(
+            Bucket=bucket,
+            Key=object_name,
+            Body=data,
+            ContentLength=length,
+            ContentType=content_type,
+        )
+
+    def get_object(self, bucket, object_name):
+        response = self.client.get_object(
+            Bucket=bucket,
+            Key=object_name,
+        )
+        return SupabaseS3Response(response["Body"])
+
+    def list_objects(self, bucket, prefix="", recursive=True):
+        paginator = self.client.get_paginator("list_objects_v2")
+
+        for page in paginator.paginate(
+            Bucket=bucket,
+            Prefix=prefix,
+        ):
+            for item in page.get("Contents", []):
+                yield SimpleNamespace(
+                    object_name=item["Key"],
+                    last_modified=item.get("LastModified"),
+                )
+
+    def presigned_get_object(self, bucket, object_name, expires):
+        return self.client.generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": bucket,
+                "Key": object_name,
+            },
+            ExpiresIn=int(expires.total_seconds()),
+        )
+
+    def remove_object(self, bucket, object_name):
+        return self.client.delete_object(
+            Bucket=bucket,
+            Key=object_name,
+        )
+
+
 def _create_storage_client(endpoint, access_key, secret_key, secure):
     return Minio(
         endpoint,
@@ -45,13 +152,30 @@ def _create_storage_client(endpoint, access_key, secret_key, secure):
     )
 
 
-def get_client() -> Minio:
+def get_client():
     global _client
 
     if _client is None:
-        if STORAGE_BACKEND == "r2":
+        if STORAGE_BACKEND == "supabase":
+            required = (
+                SUPABASE_S3_ENDPOINT,
+                SUPABASE_S3_ACCESS_KEY,
+                SUPABASE_S3_SECRET_KEY,
+                SUPABASE_S3_REGION,
+            )
+
+            if not all(required):
+                raise ValueError(
+                    "Supabase S3 environment variables are missing"
+                )
+
+            _client = SupabaseS3Client()
+
+        elif STORAGE_BACKEND == "r2":
             if not all((R2_ENDPOINT, R2_ACCESS_KEY, R2_SECRET_KEY)):
-                raise ValueError("Cloudflare R2 environment variables are missing")
+                raise ValueError(
+                    "Cloudflare R2 environment variables are missing"
+                )
 
             _client = _create_storage_client(
                 R2_ENDPOINT,
@@ -59,7 +183,8 @@ def get_client() -> Minio:
                 R2_SECRET_KEY,
                 True,
             )
-        else:
+
+        elif STORAGE_BACKEND == "minio":
             _client = _create_storage_client(
                 MINIO_ENDPOINT,
                 MINIO_ACCESS_KEY,
@@ -67,16 +192,21 @@ def get_client() -> Minio:
                 False,
             )
 
+        else:
+            raise ValueError(
+                f"Unsupported storage backend: {STORAGE_BACKEND}"
+            )
+
         _ensure_buckets_exist(_client)
 
     return _client
 
 
-def get_playback_client() -> Minio:
+def get_playback_client():
     global _playback_client
 
     if _playback_client is None:
-        if STORAGE_BACKEND == "r2":
+        if STORAGE_BACKEND in ("r2", "supabase"):
             _playback_client = get_client()
         else:
             _playback_client = _create_storage_client(
@@ -125,7 +255,9 @@ def _read_json(bucket: str, key: str) -> dict:
         return json.loads(response.read().decode("utf-8"))
     finally:
         response.close()
-        response.release_conn()
+        release = getattr(response, "release_conn", None)
+        if release:
+            release()
 
 
 def archive_bronze(audio_bytes: bytes, asr_transcript: str) -> dict:
